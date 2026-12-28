@@ -65,11 +65,41 @@ async function tgCall(method, payload = {}, timeoutMs = 15_000) {
 
 const APP_SHORT_NAME = (process.env.APP_SHORT_NAME || 'rose').trim();
 
-function buildInlineLaunchUrl() {
-  if (MINI_APP_LINK) return MINI_APP_LINK;
-  if (botUsername && APP_SHORT_NAME) return `https://t.me/${botUsername}/${APP_SHORT_NAME}`;
-  if (botUsername) return `https://t.me/${botUsername}?start=rose`;
-  return WEB_APP_URL;
+const MODES = {
+  rose: {
+    label: '🌹 Роза',
+    title: '🌹 Роза для Сабины',
+    defaultText: '🌹 Для тебя расцвела роза.\nНажми на кнопку ниже, чтобы открыть ✨',
+  },
+  heart: {
+    label: '💗 Сердце',
+    title: '💗 Сердце для Сабины',
+    defaultText: '💗 Для тебя кое-что есть.\nНажми на кнопку ниже, чтобы открыть ✨',
+  },
+  tulips: {
+    label: '🌷 Тюльпаны',
+    title: '🌷 Тюльпаны для Сабины',
+    defaultText: '🌷 Букет тюльпанов для тебя.\nНажми на кнопку ниже, чтобы открыть ✨',
+  },
+};
+
+function buildInlineLaunchUrl(mode = 'rose') {
+  const safeMode = MODES[mode] ? mode : 'rose';
+  if (MINI_APP_LINK) {
+    const sep = MINI_APP_LINK.includes('?') ? '&' : '?';
+    return `${MINI_APP_LINK}${sep}startapp=${safeMode}`;
+  }
+  if (botUsername && APP_SHORT_NAME) {
+    return `https://t.me/${botUsername}/${APP_SHORT_NAME}?startapp=${safeMode}`;
+  }
+  if (botUsername) return `https://t.me/${botUsername}?start=${safeMode}`;
+  return WEB_APP_URL ? `${WEB_APP_URL}/?type=${safeMode}` : '';
+}
+
+function buildWebAppUrl(mode = 'rose') {
+  const safeMode = MODES[mode] ? mode : 'rose';
+  const sep = WEB_APP_URL.includes('?') ? '&' : '?';
+  return `${WEB_APP_URL}${sep}type=${safeMode}`;
 }
 
 async function handleMessage(message) {
@@ -81,22 +111,34 @@ async function handleMessage(message) {
   if (isPrivate && isHttpsUrl(WEB_APP_URL)) {
     await tgCall('sendMessage', {
       chat_id: chatId,
-      text: '🌹 Роза для Сабины готова!\n\nНажми на кнопку ниже, чтобы открыть цветок.\nКоснись розы на экране, чтобы она распустилась снова ✨',
+      text: '✨ Выбери, что открыть для Сабины.\n\nКоснись экрана внутри мини-аппа, чтобы анимация началась заново.',
       reply_markup: {
-        inline_keyboard: [[{ text: 'Открыть', web_app: { url: WEB_APP_URL } }]],
+        inline_keyboard: [
+          [
+            { text: '🌹 Роза', web_app: { url: buildWebAppUrl('rose') } },
+            { text: '💗 Сердце', web_app: { url: buildWebAppUrl('heart') } },
+          ],
+          [{ text: '🌷 Тюльпаны', web_app: { url: buildWebAppUrl('tulips') } }],
+        ],
       },
     });
     return;
   }
 
-  // In groups/non-private chats Telegram forbids web_app buttons, so use a regular deep link.
-  const launchUrl = buildInlineLaunchUrl();
-  if (launchUrl) {
+  // In groups/non-private chats Telegram forbids web_app buttons, so use direct Mini App links.
+  const roseUrl = buildInlineLaunchUrl('rose');
+  if (roseUrl) {
     await tgCall('sendMessage', {
       chat_id: chatId,
-      text: '🌹 Нажми на кнопку ниже, чтобы открыть розу:',
+      text: '✨ Выбери, что открыть:',
       reply_markup: {
-        inline_keyboard: [[{ text: 'Открыть', url: launchUrl }]],
+        inline_keyboard: [
+          [
+            { text: '🌹 Роза', url: roseUrl },
+            { text: '💗 Сердце', url: buildInlineLaunchUrl('heart') },
+          ],
+          [{ text: '🌷 Тюльпаны', url: buildInlineLaunchUrl('tulips') }],
+        ],
       },
     });
     return;
@@ -112,42 +154,50 @@ async function handleInlineQuery(inlineQuery) {
   const id = inlineQuery?.id;
   if (!id) return;
 
-  const launchUrl = buildInlineLaunchUrl();
-  if (!launchUrl) {
+  if (!buildInlineLaunchUrl('rose')) {
     await tgCall('answerInlineQuery', { inline_query_id: id, results: [], cache_time: 10 });
     return;
   }
 
   const customText = (inlineQuery.query || '').trim().slice(0, 4000);
-  const messageText = customText || '🌹 Для тебя расцвела роза.\nНажми на кнопку ниже, чтобы открыть ✨';
-  const resultId = crypto.createHash('sha1').update(messageText).digest('hex').slice(0, 16);
+  const hint = customText
+    ? 'Отправить твой текст с кнопкой «Открыть»'
+    : `Можно написать свой текст после @${botUsername || 'бота'}`;
+
+  const results = Object.entries(MODES).map(([key, info]) => {
+    const messageText = customText || info.defaultText;
+    const hash = crypto.createHash('sha1').update(`${key}:${messageText}`).digest('hex').slice(0, 14);
+    return {
+      type: 'article',
+      id: `${key}-${hash}`,
+      title: customText ? `${info.label} — ${customText.slice(0, 48)}` : info.title,
+      description: hint,
+      input_message_content: {
+        message_text: messageText,
+      },
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Открыть', url: buildInlineLaunchUrl(key) }]],
+      },
+    };
+  });
 
   await tgCall('answerInlineQuery', {
     inline_query_id: id,
     cache_time: 1,
-    results: [
-      {
-        type: 'article',
-        id: `rose-${resultId}`,
-        title: customText ? customText.slice(0, 64) : '🌹 Роза для Сабины',
-        description: customText
-          ? 'Отправить твой текст с кнопкой «Открыть»'
-          : 'Можно написать любой свой текст после @' + (botUsername || 'бота'),
-        input_message_content: {
-          message_text: messageText,
-        },
-        reply_markup: {
-          inline_keyboard: [[{ text: 'Открыть', url: launchUrl }]],
-        },
-      },
-    ],
+    results,
   });
 }
 
 const ALLOWED_UPDATES = ['message', 'inline_query', 'business_connection', 'business_message'];
-const BUSINESS_TRIGGER_RE = /^\.(?:роза|rose|r)(?:\s+([\s\S]+))?$/i;
-const DEFAULT_MESSAGE_TEXT = '🌹 Для тебя расцвела роза.\nНажми на кнопку ниже, чтобы открыть ✨';
+const BUSINESS_TRIGGER_RE = /^\.(роза|rose|r|сердце|heart|h|тюльпаны|тюльпан|tulips|tulip|t)(?:\s+([\s\S]+))?$/i;
 const businessConnections = new Map();
+
+function mapTriggerToMode(word) {
+  const w = String(word || '').toLowerCase();
+  if (w === 'сердце' || w === 'heart' || w === 'h') return 'heart';
+  if (w === 'тюльпаны' || w === 'тюльпан' || w === 'tulips' || w === 'tulip' || w === 't') return 'tulips';
+  return 'rose';
+}
 
 function normalizeBusinessConnection(conn) {
   return {
@@ -195,11 +245,12 @@ async function handleBusinessMessage(message) {
   // Only react to messages sent by the Business account owner themselves.
   if (!conn.userId || message.from?.id !== conn.userId) return;
 
-  const launchUrl = buildInlineLaunchUrl();
+  const mode = mapTriggerToMode(match[1]);
+  const launchUrl = buildInlineLaunchUrl(mode);
   if (!launchUrl) return;
 
-  const customText = (match[1] || '').trim().slice(0, 4000);
-  const messageText = customText || DEFAULT_MESSAGE_TEXT;
+  const customText = (match[2] || '').trim().slice(0, 4000);
+  const messageText = customText || MODES[mode].defaultText;
   const replyMarkup = {
     inline_keyboard: [[{ text: 'Открыть', url: launchUrl }]],
   };
@@ -397,7 +448,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/' || pathname === '/index.html' || pathname === '/rose')) {
+  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/' || pathname === '/index.html' || pathname === '/rose' || pathname === '/heart' || pathname === '/tulips')) {
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-cache',

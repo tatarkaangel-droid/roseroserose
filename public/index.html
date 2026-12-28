@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Роза для Сабины</title>
+<title>Для Сабины</title>
 <meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext y='50' font-size='50'%3E%F0%9F%8C%B9%3C/text%3E%3C/svg%3E">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:dark}
@@ -17,14 +18,54 @@ html,body{
   user-select:none;
   -webkit-user-select:none;
   -webkit-tap-highlight-color:transparent;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
 }
 canvas{position:fixed;left:0;top:0;width:100%;height:100%}
-#glow{filter:blur(7px) brightness(1.6);opacity:.8}
+#glow{filter:blur(7px) brightness(1.65);opacity:.82;pointer-events:none}
+#switcher{
+  position:fixed;
+  left:50%;
+  bottom:calc(16px + env(safe-area-inset-bottom, 0px));
+  transform:translateX(-50%);
+  display:flex;
+  gap:4px;
+  padding:4px;
+  border-radius:999px;
+  background:rgba(18,6,12,.68);
+  border:1px solid rgba(242,130,178,.24);
+  backdrop-filter:blur(10px);
+  -webkit-backdrop-filter:blur(10px);
+  z-index:10;
+}
+#switcher button{
+  appearance:none;
+  border:0;
+  background:transparent;
+  color:rgba(249,190,215,.72);
+  font-size:13px;
+  font-weight:600;
+  padding:7px 13px;
+  border-radius:999px;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:background .2s ease,color .2s ease,box-shadow .2s ease;
+}
+#switcher button.active{
+  background:rgba(223,66,129,.34);
+  color:#fff;
+  box-shadow:0 0 14px rgba(238,122,170,.35);
+}
+#switcher.hidden{display:none}
 </style>
 </head>
 <body>
 <canvas id="glow"></canvas>
-<canvas id="c" role="img" aria-label="Цветок из имени Сабина"></canvas>
+<canvas id="c" role="img" aria-label="Анимация из имени Сабина"></canvas>
+<nav id="switcher" aria-label="Выбор анимации">
+  <button type="button" data-mode="rose">🌹 Роза</button>
+  <button type="button" data-mode="heart">💗 Сердце</button>
+  <button type="button" data-mode="tulips">🌷 Тюльпаны</button>
+</nav>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) {
@@ -40,110 +81,509 @@ if (tg) {
 
 const cv = document.getElementById('c'), g = cv.getContext('2d');
 const gl = document.getElementById('glow'), gg = gl.getContext('2d');
-const TEXT = 'Сабина*';
-const COL = ['#43081f','#6d0e36','#98154b','#c02063','#df4281','#ee7aaa','#f7bfd6','#ffffff','#ffc94d'];
-// раскрытие, изгиб, длина, ширина, чашечка, поворот
-const LAYERS = [[1.42,.55,1.08,.42,.24,270],[1.1,.3,.76,.44,.32,306],[.78,.05,.46,.5,.38,270]];
-const U = 46, V = 52, mix = (a, b, k) => a + (b - a)*k;
-let W, H, R, cx, cy, cw, lh, aw, ah, cols, rows, zb, cb, ib, atlas;
+const switcher = document.getElementById('switcher');
+const buttons = [...switcher.querySelectorAll('button[data-mode]')];
 
-function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  W = innerWidth; H = innerHeight;
-  cv.width = W*dpr; cv.height = H*dpr;
-  gl.width = Math.ceil(W/4); gl.height = Math.ceil(H/4);
-  R = Math.min(W*.44, H*.34);
-  cx = W/2; cy = H*.45;
-  const fs = Math.max(5.5, Math.min(9, R/28));
-  const font = `bold ${fs*dpr}px ui-monospace, Menlo, Consolas, monospace`;
+const TEXT = 'Сабина*';
+const VALID_MODES = new Set(['rose', 'heart', 'tulips']);
+const mix = (a, b, k) => a + (b - a) * k;
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const smoothstep = (e0, e1, x) => {
+  const k = clamp((x - e0) / (e1 - e0), 0, 1);
+  return k * k * (3 - 2 * k);
+};
+
+// Палитры для каждого режима
+const ROSE_COL = ['#43081f','#6d0e36','#98154b','#c02063','#df4281','#ee7aaa','#f7bfd6','#ffffff','#ffc94d'];
+const HEART_COL = ['#3b061b','#630c30','#8f1548','#bc2263','#e04a88','#f285b4','#f9c0d9','#ffe6f1','#ffffff'];
+const TULIP_COL = [
+  // 0..7: бутоны тюльпанов
+  '#3e0821','#6e1038','#a11d55','#d13677','#ed69a0','#f7a6c8','#fcd6e6','#fff4f8',
+  // 8..12: стебли и листья
+  '#0d2819','#18452c','#276b45','#3f9663','#72c794',
+  // 13..17: крафт-бумага
+  '#4f3526','#785038','#a37150','#cc9d79','#ebd0b5',
+  // 18..21: розовый бант
+  '#7a1240','#c42669','#f26aa3','#ffc4dc',
+  // 22: искорки/лепестки
+  '#ffe8f2'
+];
+
+const PALETTES = {
+  rose: ROSE_COL,
+  heart: HEART_COL,
+  tulips: TULIP_COL,
+};
+
+function detectInitialMode() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('lock') === '1') switcher.classList.add('hidden');
+  const candidates = [
+    params.get('type'),
+    params.get('mode'),
+    params.get('tgWebAppStartParam'),
+    tg && tg.initDataUnsafe ? tg.initDataUnsafe.start_param : '',
+    location.pathname,
+    location.hash.replace(/^#/, ''),
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const m = String(raw).toLowerCase().trim();
+    if (m.startsWith('heart') || m.includes('сердц')) return 'heart';
+    if (m.startsWith('tulip') || m.includes('тюльпан')) return 'tulips';
+    if (m.startsWith('rose') || m.includes('роз')) return 'rose';
+  }
+  return 'rose';
+}
+
+let mode = detectInitialMode();
+let W, H, R, cx, cy, cw, lh, aw, ah, cols, rows, zb, cb, ib, atlas, dpr;
+let t0 = performance.now(), last = 0, yc, ys, pc, ps;
+
+function buildAtlas() {
+  const palette = PALETTES[mode] || ROSE_COL;
+  const fs = mode === 'rose'
+    ? Math.max(5.5, Math.min(9, R / 28))
+    : Math.max(5.8, Math.min(9.5, R / 27));
+  const font = `bold ${fs * dpr}px ui-monospace, Menlo, Consolas, monospace`;
   atlas = document.createElement('canvas');
   const a = atlas.getContext('2d');
   a.font = font;
-  aw = Math.round(a.measureText('м').width); ah = Math.ceil(fs*dpr);
-  atlas.width = aw*TEXT.length; atlas.height = ah*COL.length;
-  a.font = font; a.textBaseline = 'middle'; a.textAlign = 'center';
-  COL.forEach((color, row) => {
+  aw = Math.round(a.measureText('м').width);
+  ah = Math.ceil(fs * dpr);
+  atlas.width = aw * TEXT.length;
+  atlas.height = ah * palette.length;
+  a.font = font;
+  a.textBaseline = 'middle';
+  a.textAlign = 'center';
+  palette.forEach((color, row) => {
     a.fillStyle = color;
-    [...TEXT].forEach((ch, i) => a.fillText(ch, i*aw + aw/2, row*ah + ah/2));
+    [...TEXT].forEach((ch, i) => a.fillText(ch, i * aw + aw / 2, row * ah + ah / 2));
   });
-  cw = aw/dpr; lh = ah/dpr;
-  cols = Math.ceil(W/cw); rows = Math.ceil(H/lh);
-  zb = new Float32Array(cols*rows); cb = new Uint8Array(cols*rows); ib = new Uint8Array(cols*rows);
+  cw = aw / dpr;
+  lh = ah / dpr;
+  cols = Math.ceil(W / cw);
+  rows = Math.ceil(H / lh);
+  zb = new Float32Array(cols * rows);
+  cb = new Uint8Array(cols * rows);
+  ib = new Uint8Array(cols * rows);
 }
-addEventListener('resize', resize);
-if (tg && tg.onEvent) tg.onEvent('viewportChanged', resize);
-resize();
 
-let t0 = performance.now(), last = 0, yc, ys, pc, ps;
-cv.addEventListener('pointerdown', () => {
-  t0 = performance.now();
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = innerWidth;
+  H = innerHeight;
+  cv.width = W * dpr;
+  cv.height = H * dpr;
+  gl.width = Math.ceil(W / 4);
+  gl.height = Math.ceil(H / 4);
+  R = Math.min(W * 0.40, H * 0.34);
+  cx = W / 2;
+  cy = H * 0.46;
+  buildAtlas();
+}
+
+function updateTitleAndButtons() {
+  const titles = {
+    rose: 'Роза для Сабины',
+    heart: 'Сердце для Сабины',
+    tulips: 'Тюльпаны для Сабины',
+  };
+  document.title = titles[mode] || 'Для Сабины';
+  buttons.forEach((btn) => btn.classList.toggle('active', btn.dataset.mode === mode));
+}
+
+function haptic() {
   if (tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred) {
     try { tg.HapticFeedback.impactOccurred('light'); } catch (_) {}
   }
+}
+
+function setMode(next) {
+  if (!VALID_MODES.has(next) || next === mode) {
+    t0 = performance.now();
+    haptic();
+    return;
+  }
+  mode = next;
+  updateTitleAndButtons();
+  buildAtlas();
+  t0 = performance.now();
+  haptic();
+}
+
+buttons.forEach((btn) => {
+  btn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    setMode(btn.dataset.mode);
+  });
+});
+
+addEventListener('resize', resize);
+if (tg && tg.onEvent) tg.onEvent('viewportChanged', resize);
+updateTitleAndButtons();
+resize();
+
+cv.addEventListener('pointerdown', () => {
+  t0 = performance.now();
+  haptic();
 });
 
 function plot(x, y, z, color, id) {
-  const X = x*yc + z*ys, z1 = z*yc - x*ys;
-  const Y = y*pc - z1*ps, Z = y*ps + z1*pc;
-  const col = Math.floor((cx + X*R)/cw), row = Math.floor((cy - Y*R)/lh);
+  const X = x * yc + z * ys, z1 = z * yc - x * ys;
+  const Y = y * pc - z1 * ps, Z = y * ps + z1 * pc;
+  const col = Math.floor((cx + X * R) / cw), row = Math.floor((cy - Y * R) / lh);
   if (col < 0 || col >= cols || row < 0 || row >= rows) return;
-  const n = row*cols + col;
+  const n = row * cols + col;
   if (Z > zb[n]) { zb[n] = Z; cb[n] = color + 1; ib[n] = id; }
+}
+
+function plotRaw(x, y, z, color, id) {
+  const col = Math.floor((cx + x * R) / cw), row = Math.floor((cy - y * R) / lh);
+  if (col < 0 || col >= cols || row < 0 || row >= rows) return;
+  const n = row * cols + col;
+  if (z > zb[n]) { zb[n] = z; cb[n] = color + 1; ib[n] = id; }
+}
+
+// ============================================================
+// 1. РОЗА (оригинальная анимация)
+// ============================================================
+const ROSE_LAYERS = [[1.42,.55,1.08,.42,.24,270],[1.1,.3,.76,.44,.32,306],[.78,.05,.46,.5,.38,270]];
+const U = 46, V = 52;
+
+function renderRose(now, t) {
+  let e = smoothstep(0, 5000, now - t0);
+  const yaw = 0.32 * Math.sin(t * 0.55), pitch = 0.2 + 0.14 * Math.sin(t * 0.4);
+  yc = Math.cos(yaw); ys = Math.sin(yaw); pc = Math.cos(pitch); ps = Math.sin(pitch);
+
+  ROSE_LAYERS.forEach(([open, bend, len, wid, cup, off], l) => {
+    const tilt = mix(0.3, open, e) + 0.04 * Math.sin(t * 1.3 + l), curl = mix(-0.8, bend, e);
+    let r = 0, z = l * 0.03;
+    for (let j = 0; j <= U; j++) {
+      const u = j / U, a = tilt + curl * u * u, ca = Math.cos(a), sa = Math.sin(a);
+      const w = len * wid * (u < 0.65 ? Math.pow(Math.sin(Math.PI / 2 * u / 0.65), 0.8) : Math.sqrt(Math.max(0, 1 - ((u - 0.65) / 0.37) ** 2)));
+      for (let i = 0; i < 5; i++) {
+        const phi = (off + i * 72) * Math.PI / 180, cp = Math.cos(phi), sp = Math.sin(phi);
+        for (let q = 0; q <= V; q++) {
+          const v = q / V * 2 - 1, side = v * w, wave = 0.045 * len * u * u;
+          const lift = cup * v * v * w + wave * Math.sin(v * 7 + i * 2), pr = r - ca * lift;
+          const slope = 2 * cup * v + wave * 7 * Math.cos(v * 7 + i * 2) / (w + 0.08);
+          const ax = -ca * cp + slope * sp, ay = -ca * sp - slope * cp, az = sa;
+          let nx = ax * yc + az * ys;
+          const n1 = az * yc - ax * ys;
+          let ny = ay * pc - n1 * ps, nz = ay * ps + n1 * pc;
+          const len3 = Math.hypot(nx, ny, nz) * (nz < 0 ? -1 : 1);
+          nx /= len3; ny /= len3; nz /= len3;
+          const diff = Math.max(0, -0.55 * nx + 0.5 * ny + 0.67 * nz);
+          const spec = Math.pow(Math.max(0, -0.3 * nx + 0.274 * ny + 0.914 * nz), 24);
+          let val = (0.08 + 0.55 * diff + 0.42 * spec) * (0.3 + 0.72 * u) + 0.04 * Math.sin(v * 14) * u;
+          if (Math.abs(v) > 0.9 || u > 0.95) val += 0.1;
+          else if (Math.abs(v) < 0.05) val -= 0.1;
+          plot(pr * cp - side * sp, pr * sp + side * cp, z + sa * lift + 0.045 * ((i * 2) % 5) * u, Math.max(0, Math.min(7, Math.floor(val * 8))), l * 5 + i + 1);
+        }
+      }
+      r += sa * len / U; z += ca * len / U;
+    }
+  });
+  if (e > 0.4) {
+    for (let i = 0; i < 90; i++) {
+      const a = i * 2.4, r = 0.11 * Math.sqrt(i / 90);
+      if (i % 3) plot(r * Math.cos(a), r * Math.sin(a), 0.34 - r, 8, 99);
+    }
+  }
+}
+
+// ============================================================
+// 2. 3D СЕРДЦЕ (сборка из частиц, вращение, луч света, искорки)
+// ============================================================
+const HEART_POINTS = [];
+const HEART_SPARKLES = [];
+(function initHeart() {
+  // Гладкая 3D-поверхность сердца (аналог FFT-сглаживания: сумма гармоник)
+  function contour(u) {
+    const su = Math.sin(u);
+    const x = 16 * su * su * su;
+    const y = 13 * Math.cos(u) - 5 * Math.cos(2 * u) - 2 * Math.cos(3 * u) - Math.cos(4 * u);
+    return [x / 16.5, (y + 1.8) / 16.5];
+  }
+  const NU = 88, NS = 24;
+  for (let iu = 0; iu < NU; iu++) {
+    const u = (iu / NU) * Math.PI * 2;
+    const [cx0, cy0] = contour(u);
+    for (let is = 1; is <= NS; is++) {
+      const s = is / NS;
+      const x = cx0 * s;
+      const y = cy0 * s;
+      // Пышная 3D-толщина (подушечка сердца с гладким переходом на ребре)
+      const rim = Math.max(0, 1 - s * s);
+      const zAbs = 0.56 * Math.pow(rim, 0.52) * (0.85 + 0.15 * Math.cos(u * 2));
+      // Аналитически сглаженная нормаль
+      const dnx = cx0 * s * 1.15;
+      const dny = cy0 * s * 1.15;
+      const dnz = Math.max(0.18, Math.sqrt(rim) * 1.15);
+      const nlen = Math.hypot(dnx, dny, dnz);
+      const nx = dnx / nlen, ny = dny / nlen, nz = dnz / nlen;
+      // Детерминированное рассеяние для стартовой сборки из космоса
+      const seed = Math.sin(iu * 12.9898 + is * 78.233) * 43758.5453;
+      const rnd1 = seed - Math.floor(seed);
+      const seed2 = Math.sin(iu * 39.346 + is * 11.135) * 24634.6345;
+      const rnd2 = seed2 - Math.floor(seed2);
+      const ang = rnd1 * Math.PI * 2;
+      const rad = 1.6 + rnd2 * 1.8;
+      const ox = Math.cos(ang) * rad;
+      const oy = Math.sin(ang) * rad * 0.85;
+      const oz = (rnd1 - 0.5) * 2.6;
+
+      HEART_POINTS.push({ x, y, z: zAbs, nx, ny, nz, s, ox, oy, oz, phase: rnd2 * 6.283 });
+      if (is < NS) {
+        HEART_POINTS.push({ x, y, z: -zAbs, nx, ny, nz: -nz, s, ox: -ox * 0.9, oy: oy * 0.95, oz: -oz, phase: rnd1 * 6.283 });
+      }
+    }
+  }
+  for (let i = 0; i < 48; i++) {
+    const a = i * 2.39996;
+    const rad = 0.72 + (i % 7) * 0.14;
+    HEART_SPARKLES.push({
+      x: Math.cos(a) * rad,
+      y: Math.sin(a) * rad * 0.88,
+      z: Math.sin(i * 1.7) * 0.55,
+      spd: 0.9 + (i % 5) * 0.35,
+      ph: i * 1.13,
+    });
+  }
+})();
+
+function renderHeart(now, t) {
+  const elapsed = (now - t0) / 1000;
+  const gather = smoothstep(0, 3.2, elapsed);
+  const pulse = 1
+    + 0.042 * Math.pow(Math.max(0, Math.sin(t * 2.35)), 8)
+    + 0.022 * Math.pow(Math.max(0, Math.sin(t * 2.35 - 0.52)), 10);
+  const yaw = t * 0.62;
+  const pitch = 0.16 * Math.sin(t * 0.75);
+  yc = Math.cos(yaw); ys = Math.sin(yaw); pc = Math.cos(pitch); ps = Math.sin(pitch);
+
+  // Скользящий диагональный луч света по сердцу
+  const beamPos = ((t * 0.55) % 2.4) - 1.2;
+
+  for (let i = 0; i < HEART_POINTS.length; i++) {
+    const p = HEART_POINTS[i];
+    const settle = smoothstep(0, 1, clamp(gather * 1.18 - p.phase * 0.03, 0, 1));
+    const swirl = (1 - settle) * 1.9;
+    const cs = Math.cos(swirl), sn = Math.sin(swirl);
+    const sx = mix(p.ox, p.x * pulse, settle);
+    const sy = mix(p.oy, p.y * pulse, settle);
+    const sz = mix(p.oz, p.z * pulse, settle);
+    const x = sx * cs + sz * sn;
+    const z = sz * cs - sx * sn;
+
+    // Вращаем нормаль
+    const rx = p.nx * yc + p.nz * ys;
+    const n1 = p.nz * yc - p.nx * ys;
+    const ry = p.ny * pc - n1 * ps;
+    const rz = p.ny * ps + n1 * pc;
+    if (settle > 0.85 && rz < -0.15) continue;
+
+    const diff = Math.max(0, -0.45 * rx + 0.52 * ry + 0.73 * rz);
+    const spec = Math.pow(Math.max(0, -0.25 * rx + 0.35 * ry + 0.9 * rz), 18);
+    const rim = Math.pow(Math.max(0, 1 - Math.abs(rz)), 2.2) * 0.35;
+    const beamDist = Math.abs((x * 0.72 + sy * 0.68) - beamPos);
+    const beam = Math.max(0, 1 - beamDist * 5.2);
+    const twinkle = Math.sin(t * 7.5 + p.phase * 11) > 0.985 && settle > 0.8 ? 0.35 : 0;
+
+    let val = (0.14 + 0.54 * diff + 0.42 * spec + rim + beam * 0.52 + twinkle) * (0.45 + 0.55 * settle);
+    const colIdx = clamp(Math.floor(val * 8.5), 0, 8);
+    plot(x * 1.08, sy * 1.08 + 0.04, z * 1.08, colIdx, 1);
+  }
+
+  // Алмазные искорки вокруг сердца
+  for (let i = 0; i < HEART_SPARKLES.length; i++) {
+    const sp = HEART_SPARKLES[i];
+    const tw = Math.sin(t * sp.spd * 2.2 + sp.ph);
+    if (tw < 0.45) continue;
+    const ang = t * 0.18 + sp.ph;
+    const x = sp.x * Math.cos(ang) + sp.z * Math.sin(ang);
+    const y = sp.y + 0.08 * Math.sin(t * 0.9 + sp.ph);
+    const z = sp.z * Math.cos(ang) - sp.x * Math.sin(ang);
+    plot(x, y, z, tw > 0.82 ? 8 : 6, 200 + i);
+  }
+}
+
+// ============================================================
+// 3. БУКЕТ ТЮЛЬПАНОВ (в крафт-бумаге с розовым бантом)
+// ============================================================
+const TULIP_FLOWERS = [
+  { bx: 0.0,   by: 0.36, bz: 0.14, tilt: 0.0,   roll: 0.05,  scale: 0.24, delay: 0.0 },
+  { bx: -0.44, by: 0.24, bz: 0.02, tilt: -0.38, roll: 0.08,  scale: 0.23, delay: 0.12 },
+  { bx: 0.44,  by: 0.25, bz: 0.00, tilt: 0.38,  roll: -0.06, scale: 0.23, delay: 0.18 },
+  { bx: -0.23, by: 0.62, bz: -0.10, tilt: -0.20, roll: -0.05, scale: 0.22, delay: 0.08 },
+  { bx: 0.25,  by: 0.60, bz: -0.08, tilt: 0.21,  roll: 0.07,  scale: 0.22, delay: 0.22 },
+];
+
+function drawTulipHead(hx, hy, hz, tilt, scale, openK, sway, idBase) {
+  const ct = Math.cos(tilt + sway), st = Math.sin(tilt + sway);
+  for (let p = 0; p < 6; p++) {
+    const phi = (p * 60 + (p % 2) * 14) * Math.PI / 180;
+    const cp = Math.cos(phi), sp = Math.sin(phi);
+    const layer = p % 2;
+    const id = idBase + p;
+    for (let j = 0; j <= 18; j++) {
+      const u = j / 18;
+      // Классическая форма бутона-чаши тюльпана
+      const rCup = (0.18 + 0.58 * Math.sin(u * Math.PI * 0.78) + openK * 0.22 * u * u) * scale * (layer ? 0.9 : 1.04);
+      const yCup = (u * 1.18 - 0.12 * u * u) * scale;
+      const wMax = (0.28 + 0.42 * Math.sin(Math.pow(u, 0.7) * Math.PI)) * scale;
+      for (let q = 0; q <= 14; q++) {
+        const v = q / 14 * 2 - 1;
+        const side = v * wMax;
+        const curve = 0.09 * v * v * scale;
+        const lx = (rCup - curve) * cp - side * sp;
+        const lz = (rCup - curve) * sp + side * cp;
+        const ly = yCup;
+        // Поворот бутона по наклону стебля
+        const px = hx + lx * ct - ly * st;
+        const py = hy + lx * st + ly * ct;
+        const pz = hz + lz;
+        const diff = clamp(0.45 * cp + 0.55 * sp * 0.4 + 0.35 * u + 0.25 * Math.abs(v), 0, 1);
+        const shade = clamp(Math.floor((0.18 + 0.82 * (0.42 * u + 0.48 * diff + (layer ? -0.08 : 0.08))) * 7.5), 0, 7);
+        plot(px, py, pz, shade, id);
+      }
+    }
+  }
+}
+
+function renderTulips(now, t) {
+  const elapsed = (now - t0) / 1000;
+  const grow = smoothstep(0, 2.2, elapsed);
+  const bloom = smoothstep(0.9, 3.8, elapsed);
+  const yaw = 0.26 * Math.sin(t * 0.45);
+  const pitch = 0.08 + 0.06 * Math.sin(t * 0.35);
+  yc = Math.cos(yaw); ys = Math.sin(yaw); pc = Math.cos(pitch); ps = Math.sin(pitch);
+
+  const knotY = -0.34;
+
+  // Крафт-бумага (конус обёртки вокруг стеблей)
+  const wrapOpen = smoothstep(0.25, 1.8, elapsed);
+  for (let j = 0; j <= 34; j++) {
+    const u = j / 34;
+    const y = mix(-0.82, 0.18 + 0.16 * Math.sin(u * 2.1), u);
+    const rad = mix(0.11, 0.54, Math.pow(u, 0.82)) * wrapOpen;
+    for (let i = 0; i < 42; i++) {
+      const a = (i / 42) * Math.PI * 2;
+      const wave = 0.04 * Math.sin(a * 3 + u * 2) * u;
+      // Выше сзади, чуть ниже спереди — чтобы было видно букет
+      const backLift = Math.sin(a) < 0 ? 0.14 * u * (-Math.sin(a)) : -0.06 * u * Math.sin(a);
+      const x = (rad + wave) * Math.cos(a);
+      const z = (rad * 0.72 + wave) * Math.sin(a);
+      if (u > 0.72 && Math.sin(a) > 0.35) continue;
+      const light = 0.32 + 0.45 * (0.5 - 0.5 * Math.cos(a - 0.6)) + 0.25 * u;
+      const col = 13 + clamp(Math.floor(light * 4.5), 0, 4);
+      plot(x, y + backLift, z, col, 60);
+    }
+  }
+
+  // Лента и бант на перехвате
+  for (let i = 0; i < 30; i++) {
+    const a = (i / 30) * Math.PI * 2;
+    const x = 0.18 * Math.cos(a);
+    const z = 0.14 * Math.sin(a);
+    for (let dy = -1; dy <= 1; dy++) {
+      const col = 18 + clamp(Math.floor((0.4 + 0.6 * (0.5 + 0.5 * Math.sin(a + 0.8))) * 3.5), 0, 3);
+      plot(x, knotY + dy * 0.022, z, col, 70);
+    }
+  }
+  // Петли банта
+  for (let side of [-1, 1]) {
+    for (let i = 0; i <= 20; i++) {
+      const a = (i / 20) * Math.PI * 2;
+      const lx = side * (0.14 + 0.12 * Math.cos(a));
+      const ly = knotY + 0.07 * Math.sin(a) + 0.02;
+      const lz = 0.16 + 0.03 * Math.cos(a);
+      plot(lx, ly, lz, 20 + (a < Math.PI ? 1 : 0), 72);
+      plot(lx * 0.86, ly * 0.99, lz + 0.015, 19, 72);
+    }
+    // Хвостики ленты
+    for (let j = 0; j <= 14; j++) {
+      const u = j / 14;
+      plot(side * (0.04 + u * 0.12), knotY - u * 0.24, 0.16 + 0.02 * Math.sin(u * 6), 19 + (u < 0.5 ? 1 : 0), 73);
+    }
+  }
+
+  // Стебли и тюльпаны
+  TULIP_FLOWERS.forEach((f, idx) => {
+    const k = smoothstep(f.delay, f.delay + 1.0, grow * 1.3);
+    const sway = 0.035 * Math.sin(t * 1.2 + idx * 1.3);
+    const tx = f.bx + Math.sin(t * 0.9 + idx) * 0.022;
+    const ty = f.by;
+    const tz = f.bz;
+    const steps = 28;
+    let hx = 0, hy = knotY, hz = 0;
+    for (let s = 0; s <= steps; s++) {
+      const u = (s / steps) * k;
+      const px = mix(0, tx, u) + Math.sin(u * Math.PI) * f.tilt * 0.08;
+      const py = mix(-0.78, ty, Math.max(u, 0));
+      const pz = mix(0, tz, u);
+      const col = 8 + clamp(Math.floor((0.3 + 0.7 * u) * 4), 0, 4);
+      plot(px, py, pz, col, 10 + idx);
+      plot(px + 0.016, py, pz, Math.max(8, col - 1), 10 + idx);
+      if (s === steps) { hx = px; hy = py; hz = pz; }
+    }
+    // Лист рядом со стеблем
+    if (k > 0.4) {
+      for (let s = 0; s <= 18; s++) {
+        const u = s / 18;
+        const side = idx % 2 === 0 ? -1 : 1;
+        const lx = mix(0, f.bx * 0.8 + side * 0.22, u);
+        const ly = mix(-0.28, f.by * 0.45 + 0.06, Math.sin(u * Math.PI * 0.65));
+        const lz = f.bz * 0.6 + 0.05;
+        const w = Math.sin(u * Math.PI) * 0.045;
+        plot(lx - w, ly, lz, 9 + clamp(Math.floor(u * 3.5), 0, 3), 30 + idx);
+        plot(lx + w, ly, lz, 8 + clamp(Math.floor(u * 3.5), 0, 3), 30 + idx);
+      }
+    }
+    if (k > 0.55) {
+      drawTulipHead(hx, hy - 0.04, hz, f.tilt, f.scale * smoothstep(0.55, 1, k), bloom, sway, 100 + idx * 10);
+    }
+  });
+
+  // Плавающие искорки-лепестки
+  for (let i = 0; i < 24; i++) {
+    const ph = i * 2.13;
+    const x = Math.sin(t * 0.35 + ph) * (0.62 + (i % 4) * 0.14);
+    const y = ((t * 0.08 + i * 0.17) % 1.7) - 0.72;
+    const z = Math.cos(t * 0.4 + ph) * 0.35;
+    plot(x, y, z, 22, 220 + i);
+  }
 }
 
 function frame(now) {
   requestAnimationFrame(frame);
   if (now - last < 32) return;
   last = now;
-  const t = now/1000;
-  let e = Math.min(1, Math.max(0, (now - t0)/5000));
-  e = e*e*(3 - 2*e);
-  const yaw = .32*Math.sin(t*.55), pitch = .2 + .14*Math.sin(t*.4);
-  yc = Math.cos(yaw); ys = Math.sin(yaw); pc = Math.cos(pitch); ps = Math.sin(pitch);
+  const t = now / 1000;
   zb.fill(-1e9); cb.fill(0); ib.fill(0);
 
-  LAYERS.forEach(([open, bend, len, wid, cup, off], l) => {
-    const tilt = mix(.3, open, e) + .04*Math.sin(t*1.3 + l), curl = mix(-.8, bend, e);
-    let r = 0, z = l*.03;
-    for (let j = 0; j <= U; j++) {
-      const u = j/U, a = tilt + curl*u*u, ca = Math.cos(a), sa = Math.sin(a);
-      const w = len*wid*(u < .65 ? Math.pow(Math.sin(Math.PI/2*u/.65), .8) : Math.sqrt(Math.max(0, 1 - ((u-.65)/.37)**2)));
-      for (let i = 0; i < 5; i++) {
-        const phi = (off + i*72)*Math.PI/180, cp = Math.cos(phi), sp = Math.sin(phi);
-        for (let q = 0; q <= V; q++) {
-          const v = q/V*2 - 1, side = v*w, wave = .045*len*u*u;
-          const lift = cup*v*v*w + wave*Math.sin(v*7 + i*2), pr = r - ca*lift;
-          const slope = 2*cup*v + wave*7*Math.cos(v*7 + i*2)/(w + .08);
-          const ax = -ca*cp + slope*sp, ay = -ca*sp - slope*cp, az = sa;
-          let nx = ax*yc + az*ys;
-          const n1 = az*yc - ax*ys;
-          let ny = ay*pc - n1*ps, nz = ay*ps + n1*pc;
-          const len3 = Math.hypot(nx, ny, nz) * (nz < 0 ? -1 : 1);
-          nx /= len3; ny /= len3; nz /= len3;
-          const diff = Math.max(0, -.55*nx + .5*ny + .67*nz);
-          const spec = Math.pow(Math.max(0, -.3*nx + .274*ny + .914*nz), 24);
-          let val = (.08 + .55*diff + .42*spec) * (.3 + .72*u) + .04*Math.sin(v*14)*u;
-          if (Math.abs(v) > .9 || u > .95) val += .1;
-          else if (Math.abs(v) < .05) val -= .1;
-          plot(pr*cp - side*sp, pr*sp + side*cp, z + sa*lift + .045*((i*2)%5)*u, Math.max(0, Math.min(7, Math.floor(val*8))), l*5 + i + 1);
-        }
-      }
-      r += sa*len/U; z += ca*len/U;
-    }
-  });
-  if (e > .4) for (let i = 0; i < 90; i++) {
-    const a = i*2.4, r = .11*Math.sqrt(i/90);
-    if (i % 3) plot(r*Math.cos(a), r*Math.sin(a), .34 - r, 8, 99);
+  if (mode === 'heart') {
+    renderHeart(now, t);
+  } else if (mode === 'tulips') {
+    renderTulips(now, t);
+  } else {
+    renderRose(now, t);
   }
 
   g.clearRect(0, 0, cv.width, cv.height);
-  for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
-    const n = row*cols + col, c = cb[n];
-    if (!c) continue;
-    const k = ib[n], d = zb[n] + .025;
-    // тёмная щель там, где сверху лежит другой лепесток
-    if ([-2, -1, 1, 2, -cols, cols].some(o => ib[n+o] !== k && zb[n+o] > d)) continue;
-    g.drawImage(atlas, (col % TEXT.length)*aw, (c-1)*ah, aw, ah, col*aw, row*ah, aw, ah);
+  const useGap = mode === 'rose';
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const n = row * cols + col, c = cb[n];
+      if (!c) continue;
+      if (useGap) {
+        const k = ib[n], d = zb[n] + 0.025;
+        // тёмная щель там, где сверху лежит другой лепесток
+        if ([-2, -1, 1, 2, -cols, cols].some((o) => ib[n + o] !== k && zb[n + o] > d)) continue;
+      }
+      g.drawImage(atlas, (col % TEXT.length) * aw, (c - 1) * ah, aw, ah, col * aw, row * ah, aw, ah);
+    }
   }
   gg.clearRect(0, 0, gl.width, gl.height);
   gg.drawImage(cv, 0, 0, gl.width, gl.height);
