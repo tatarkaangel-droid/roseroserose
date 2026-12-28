@@ -81,6 +81,11 @@ const MODES = {
     title: '🌷 Тюльпаны для Сабины',
     defaultText: '🌷 Букет тюльпанов для тебя.\nНажми на кнопку ниже, чтобы открыть ✨',
   },
+  '67': {
+    label: '🔥 67',
+    title: '🔥 67',
+    defaultText: '🔥 67!\nНажми на кнопку ниже, чтобы открыть ✨',
+  },
 };
 
 function buildInlineLaunchUrl(mode = 'rose') {
@@ -118,7 +123,10 @@ async function handleMessage(message) {
             { text: '🌹 Роза', web_app: { url: buildWebAppUrl('rose') } },
             { text: '💗 Сердце', web_app: { url: buildWebAppUrl('heart') } },
           ],
-          [{ text: '🌷 Тюльпаны', web_app: { url: buildWebAppUrl('tulips') } }],
+          [
+            { text: '🌷 Тюльпаны', web_app: { url: buildWebAppUrl('tulips') } },
+            { text: '🔥 67', web_app: { url: buildWebAppUrl('67') } },
+          ],
         ],
       },
     });
@@ -137,7 +145,10 @@ async function handleMessage(message) {
             { text: '🌹 Роза', url: roseUrl },
             { text: '💗 Сердце', url: buildInlineLaunchUrl('heart') },
           ],
-          [{ text: '🌷 Тюльпаны', url: buildInlineLaunchUrl('tulips') }],
+          [
+            { text: '🌷 Тюльпаны', url: buildInlineLaunchUrl('tulips') },
+            { text: '🔥 67', url: buildInlineLaunchUrl('67') },
+          ],
         ],
       },
     });
@@ -189,13 +200,14 @@ async function handleInlineQuery(inlineQuery) {
 }
 
 const ALLOWED_UPDATES = ['message', 'inline_query', 'business_connection', 'business_message'];
-const BUSINESS_TRIGGER_RE = /^\.(роза|rose|r|сердце|heart|h|тюльпаны|тюльпан|tulips|tulip|t)(?:\s+([\s\S]+))?$/i;
+const BUSINESS_TRIGGER_RE = /^\.(роза|rose|r|сердце|heart|h|тюльпаны|тюльпан|tulips|tulip|t|67|sixseven)(?:\s+([\s\S]+))?$/i;
 const businessConnections = new Map();
 
 function mapTriggerToMode(word) {
   const w = String(word || '').toLowerCase();
   if (w === 'сердце' || w === 'heart' || w === 'h') return 'heart';
   if (w === 'тюльпаны' || w === 'тюльпан' || w === 'tulips' || w === 'tulip' || w === 't') return 'tulips';
+  if (w === '67' || w === 'sixseven') return '67';
   return 'rose';
 }
 
@@ -448,7 +460,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/' || pathname === '/index.html' || pathname === '/rose' || pathname === '/heart' || pathname === '/tulips')) {
+  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/' || pathname === '/index.html' || pathname === '/rose' || pathname === '/heart' || pathname === '/tulips' || pathname === '/67')) {
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-cache',

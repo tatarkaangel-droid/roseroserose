@@ -28,8 +28,9 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%}
   bottom:calc(16px + env(safe-area-inset-bottom, 0px));
   transform:translateX(-50%);
   display:flex;
-  gap:4px;
+  gap:3px;
   padding:4px;
+  max-width:calc(100vw - 16px);
   border-radius:999px;
   background:rgba(18,6,12,.68);
   border:1px solid rgba(242,130,178,.24);
@@ -42,9 +43,9 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%}
   border:0;
   background:transparent;
   color:rgba(249,190,215,.72);
-  font-size:13px;
+  font-size:12.5px;
   font-weight:600;
-  padding:7px 13px;
+  padding:7px 11px;
   border-radius:999px;
   cursor:pointer;
   white-space:nowrap;
@@ -54,6 +55,18 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%}
   background:rgba(223,66,129,.34);
   color:#fff;
   box-shadow:0 0 14px rgba(238,122,170,.35);
+}
+#switcher[data-mode="67"]{
+  background:rgba(20,11,4,.72);
+  border-color:rgba(255,193,69,.28);
+}
+#switcher[data-mode="67"] button{
+  color:rgba(255,225,133,.74);
+}
+#switcher[data-mode="67"] button.active{
+  background:rgba(245,148,30,.36);
+  color:#fff;
+  box-shadow:0 0 14px rgba(255,193,69,.4);
 }
 #switcher.hidden{display:none}
 </style>
@@ -65,6 +78,7 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%}
   <button type="button" data-mode="rose">🌹 Роза</button>
   <button type="button" data-mode="heart">💗 Сердце</button>
   <button type="button" data-mode="tulips">🌷 Тюльпаны</button>
+  <button type="button" data-mode="67">🔥 67</button>
 </nav>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -85,7 +99,7 @@ const switcher = document.getElementById('switcher');
 const buttons = [...switcher.querySelectorAll('button[data-mode]')];
 
 const TEXT = 'Сабина*';
-const VALID_MODES = new Set(['rose', 'heart', 'tulips']);
+const VALID_MODES = new Set(['rose', 'heart', 'tulips', '67']);
 const mix = (a, b, k) => a + (b - a) * k;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const smoothstep = (e0, e1, x) => {
@@ -96,6 +110,7 @@ const smoothstep = (e0, e1, x) => {
 // Палитры для каждого режима
 const ROSE_COL = ['#43081f','#6d0e36','#98154b','#c02063','#df4281','#ee7aaa','#f7bfd6','#ffffff','#ffc94d'];
 const HEART_COL = ['#3b061b','#630c30','#8f1548','#bc2263','#e04a88','#f285b4','#f9c0d9','#ffe6f1','#ffffff'];
+const S67_COL = ['#3d1206','#6b1f08','#a63a08','#d9620b','#f5941e','#ffc145','#ffe185','#fff4c7','#ffffff'];
 const TULIP_COL = [
   // 0..7: бутоны тюльпанов
   '#3e0821','#6e1038','#a11d55','#d13677','#ed69a0','#f7a6c8','#fcd6e6','#fff4f8',
@@ -113,7 +128,12 @@ const PALETTES = {
   rose: ROSE_COL,
   heart: HEART_COL,
   tulips: TULIP_COL,
+  '67': S67_COL,
 };
+
+function getAtlasText() {
+  return mode === '67' ? '67' : TEXT;
+}
 
 function detectInitialMode() {
   const params = new URLSearchParams(location.search);
@@ -129,6 +149,7 @@ function detectInitialMode() {
   for (const raw of candidates) {
     if (!raw) continue;
     const m = String(raw).toLowerCase().trim();
+    if (m === '67' || m === '/67' || m.startsWith('67') || m.includes('/67') || m.startsWith('sixseven')) return '67';
     if (m.startsWith('heart') || m.includes('сердц')) return 'heart';
     if (m.startsWith('tulip') || m.includes('тюльпан')) return 'tulips';
     if (m.startsWith('rose') || m.includes('роз')) return 'rose';
@@ -142,6 +163,7 @@ let t0 = performance.now(), last = 0, yc, ys, pc, ps;
 
 function buildAtlas() {
   const palette = PALETTES[mode] || ROSE_COL;
+  const atlasText = getAtlasText();
   const fs = mode === 'rose'
     ? Math.max(5.5, Math.min(9, R / 28))
     : Math.max(5.8, Math.min(9.5, R / 27));
@@ -149,16 +171,16 @@ function buildAtlas() {
   atlas = document.createElement('canvas');
   const a = atlas.getContext('2d');
   a.font = font;
-  aw = Math.round(a.measureText('м').width);
+  aw = Math.round(a.measureText(mode === '67' ? '6' : 'м').width);
   ah = Math.ceil(fs * dpr);
-  atlas.width = aw * TEXT.length;
+  atlas.width = aw * atlasText.length;
   atlas.height = ah * palette.length;
   a.font = font;
   a.textBaseline = 'middle';
   a.textAlign = 'center';
   palette.forEach((color, row) => {
     a.fillStyle = color;
-    [...TEXT].forEach((ch, i) => a.fillText(ch, i * aw + aw / 2, row * ah + ah / 2));
+    [...atlasText].forEach((ch, i) => a.fillText(ch, i * aw + aw / 2, row * ah + ah / 2));
   });
   cw = aw / dpr;
   lh = ah / dpr;
@@ -188,8 +210,10 @@ function updateTitleAndButtons() {
     rose: 'Роза для Сабины',
     heart: 'Сердце для Сабины',
     tulips: 'Тюльпаны для Сабины',
+    '67': '67',
   };
   document.title = titles[mode] || 'Для Сабины';
+  switcher.dataset.mode = mode;
   buttons.forEach((btn) => btn.classList.toggle('active', btn.dataset.mode === mode));
 }
 
@@ -556,6 +580,166 @@ function renderTulips(now, t) {
   }
 }
 
+// ============================================================
+// 4. БОЛЬШОЕ 3D 67 (собрано из символов 6 и 7)
+// ============================================================
+const S67_POINTS = [];
+const S67_SPARKLES = [];
+(function init67() {
+  function distSeg(px, py, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay;
+    const wx = px - ax, wy = py - ay;
+    const vv = vx * vx + vy * vy;
+    const t = vv > 0 ? clamp((wx * vx + wy * vy) / vv, 0, 1) : 0;
+    return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+  }
+
+  const segs = [];
+  function addPoly(pts) {
+    for (let i = 0; i < pts.length - 1; i++) {
+      segs.push([pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]]);
+    }
+  }
+
+  // Цифра 6: нижнее кольцо + плавно загнутый верхний штрих
+  const bx6 = -0.47, by6 = -0.22, br6 = 0.24;
+  const stem6 = [];
+  for (let i = 0; i <= 22; i++) {
+    const u = i / 22;
+    const m = 1 - u;
+    const p0x = bx6 - br6, p0y = by6;
+    const p1x = bx6 - br6, p1y = 0.34;
+    const p2x = bx6 - 0.04, p2y = 0.55;
+    const p3x = bx6 + 0.23, p3y = 0.42;
+    stem6.push([
+      m * m * m * p0x + 3 * m * m * u * p1x + 3 * m * u * u * p2x + u * u * u * p3x,
+      m * m * m * p0y + 3 * m * m * u * p1y + 3 * m * u * u * p2y + u * u * u * p3y,
+    ]);
+  }
+  addPoly(stem6);
+
+  // Цифра 7: верхняя перекладина + диагональ
+  segs.push([0.19, 0.46, 0.75, 0.46]);
+  segs.push([0.75, 0.46, 0.30, -0.46]);
+
+  function sdf(x, y) {
+    let d = Math.abs(Math.hypot(x - bx6, y - by6) - br6);
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      const ds = distSeg(x, y, s[0], s[1], s[2], s[3]);
+      if (ds < d) d = ds;
+    }
+    return d;
+  }
+
+  const R_TUBE = 0.125;
+  const STEP = 0.017;
+  const EPS = 0.008;
+  let idx = 0;
+
+  for (let y = -0.62; y <= 0.62; y += STEP) {
+    for (let x = -0.88; x <= 0.90; x += STEP) {
+      const d = sdf(x, y);
+      if (d > R_TUBE) continue;
+      idx++;
+      const u = clamp(d / R_TUBE, 0, 1);
+      const rim = Math.max(0, 1 - u * u);
+      const zAbs = 0.21 * Math.pow(rim, 0.52);
+
+      // Сглаженный градиент SDF для 3D-нормалей
+      const gx = sdf(x + EPS, y) - sdf(x - EPS, y);
+      const gy = sdf(x, y + EPS) - sdf(x, y - EPS);
+      const glen = Math.hypot(gx, gy) || 1;
+      const dnx = (gx / glen) * u * 1.05;
+      const dny = (gy / glen) * u * 1.05;
+      const dnz = Math.max(0.22, Math.sqrt(rim) * 1.15);
+      const nlen = Math.hypot(dnx, dny, dnz);
+      const nx = dnx / nlen, ny = dny / nlen, nz = dnz / nlen;
+
+      const s1 = Math.sin(idx * 12.9898 + x * 78.233) * 43758.5453;
+      const rnd1 = s1 - Math.floor(s1);
+      const s2 = Math.sin(idx * 39.346 + y * 11.135) * 24634.6345;
+      const rnd2 = s2 - Math.floor(s2);
+      const ang = rnd1 * Math.PI * 2;
+      const rad = 1.55 + rnd2 * 1.65;
+      const ox = Math.cos(ang) * rad;
+      const oy = Math.sin(ang) * rad * 0.78;
+      const oz = (rnd1 - 0.5) * 2.4;
+
+      S67_POINTS.push({ x, y, z: zAbs, nx, ny, nz, ox, oy, oz, phase: rnd2 * 6.283 });
+      if (u < 0.96) {
+        S67_POINTS.push({ x, y, z: -zAbs, nx, ny, nz: -nz, ox: -ox * 0.92, oy: oy * 0.94, oz: -oz, phase: rnd1 * 6.283 });
+      }
+    }
+  }
+
+  for (let i = 0; i < 42; i++) {
+    const a = i * 2.39996;
+    const rad = 0.82 + (i % 6) * 0.12;
+    S67_SPARKLES.push({
+      x: Math.cos(a) * rad * 1.15,
+      y: Math.sin(a) * rad * 0.78,
+      z: Math.sin(i * 1.7) * 0.48,
+      spd: 0.95 + (i % 5) * 0.3,
+      ph: i * 1.17,
+    });
+  }
+})();
+
+function render67(now, t) {
+  const elapsed = (now - t0) / 1000;
+  const gather = smoothstep(0, 2.8, elapsed);
+  const pulse = 1 + 0.036 * Math.pow(Math.max(0, Math.sin(t * 2.55)), 6);
+  // Плавное 3D-покачивание, чтобы 67 всегда оставалось читаемым и объёмным
+  const yaw = 0.34 * Math.sin(t * 0.68);
+  const pitch = 0.14 * Math.sin(t * 0.52);
+  yc = Math.cos(yaw); ys = Math.sin(yaw); pc = Math.cos(pitch); ps = Math.sin(pitch);
+
+  const beamPos = ((t * 0.62) % 2.8) - 1.4;
+  const scale = 1.08 * pulse;
+
+  for (let i = 0; i < S67_POINTS.length; i++) {
+    const p = S67_POINTS[i];
+    const settle = smoothstep(0, 1, clamp(gather * 1.18 - p.phase * 0.03, 0, 1));
+    const swirl = (1 - settle) * 1.7;
+    const cs = Math.cos(swirl), sn = Math.sin(swirl);
+    const sx = mix(p.ox, p.x * scale, settle);
+    const sy = mix(p.oy, p.y * scale, settle);
+    const sz = mix(p.oz, p.z * scale, settle);
+    const x = sx * cs + sz * sn;
+    const z = sz * cs - sx * sn;
+
+    const rx = p.nx * yc + p.nz * ys;
+    const n1 = p.nz * yc - p.nx * ys;
+    const ry = p.ny * pc - n1 * ps;
+    const rz = p.ny * ps + n1 * pc;
+    if (settle > 0.85 && rz < -0.18) continue;
+
+    const diff = Math.max(0, -0.45 * rx + 0.52 * ry + 0.73 * rz);
+    const spec = Math.pow(Math.max(0, -0.25 * rx + 0.35 * ry + 0.9 * rz), 18);
+    const rim = Math.pow(Math.max(0, 1 - Math.abs(rz)), 2.1) * 0.38;
+    const beamDist = Math.abs((x * 0.78 + sy * 0.56) - beamPos);
+    const beam = Math.max(0, 1 - beamDist * 5.0);
+    const twinkle = Math.sin(t * 7.8 + p.phase * 11) > 0.985 && settle > 0.8 ? 0.35 : 0;
+
+    const val = (0.16 + 0.52 * diff + 0.40 * spec + rim + beam * 0.54 + twinkle) * (0.45 + 0.55 * settle);
+    const colIdx = clamp(Math.floor(val * 8.5), 0, 8);
+    plot(x, sy + 0.02, z, colIdx, 1);
+  }
+
+  // Золотые искорки вокруг 67
+  for (let i = 0; i < S67_SPARKLES.length; i++) {
+    const sp = S67_SPARKLES[i];
+    const tw = Math.sin(t * sp.spd * 2.2 + sp.ph);
+    if (tw < 0.48) continue;
+    const ang = t * 0.22 + sp.ph;
+    const x = sp.x * Math.cos(ang) + sp.z * Math.sin(ang);
+    const y = sp.y + 0.07 * Math.sin(t * 0.9 + sp.ph);
+    const z = sp.z * Math.cos(ang) - sp.x * Math.sin(ang);
+    plot(x, y, z, tw > 0.82 ? 8 : 6, 300 + i);
+  }
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
   if (now - last < 32) return;
@@ -567,12 +751,15 @@ function frame(now) {
     renderHeart(now, t);
   } else if (mode === 'tulips') {
     renderTulips(now, t);
+  } else if (mode === '67') {
+    render67(now, t);
   } else {
     renderRose(now, t);
   }
 
   g.clearRect(0, 0, cv.width, cv.height);
   const useGap = mode === 'rose';
+  const atlasLen = getAtlasText().length;
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
       const n = row * cols + col, c = cb[n];
@@ -582,7 +769,7 @@ function frame(now) {
         // тёмная щель там, где сверху лежит другой лепесток
         if ([-2, -1, 1, 2, -cols, cols].some((o) => ib[n + o] !== k && zb[n + o] > d)) continue;
       }
-      g.drawImage(atlas, (col % TEXT.length) * aw, (c - 1) * ah, aw, ah, col * aw, row * ah, aw, ah);
+      g.drawImage(atlas, (col % atlasLen) * aw, (c - 1) * ah, aw, ah, col * aw, row * ah, aw, ah);
     }
   }
   gg.clearRect(0, 0, gl.width, gl.height);
