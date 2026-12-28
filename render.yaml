@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: sabina-rose-bot
+    runtime: node
+    plan: free
+    buildCommand: "node --version"
+    startCommand: "npm start"
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: MINI_APP_LINK
+        sync: false
+      - key: KEEP_ALIVE
+        value: "true"

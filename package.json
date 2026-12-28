@@ -1,0 +1,13 @@
+{
+  "name": "sabina-rose-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram Mini App bot displaying a glowing 3D rose spelled with a name",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

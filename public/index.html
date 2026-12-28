@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Роза для Сабины</title>
+<meta name="theme-color" content="#000000">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:dark}
+html,body{
+  margin:0;
+  height:100%;
+  background:#000;
+  overflow:hidden;
+  touch-action:manipulation;
+  user-select:none;
+  -webkit-user-select:none;
+  -webkit-tap-highlight-color:transparent;
+}
+canvas{position:fixed;left:0;top:0;width:100%;height:100%}
+#glow{filter:blur(7px) brightness(1.6);opacity:.8}
+</style>
+</head>
+<body>
+<canvas id="glow"></canvas>
+<canvas id="c" role="img" aria-label="Цветок из имени Сабина"></canvas>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) {
+  try {
+    tg.ready();
+    tg.expand();
+    if (tg.setHeaderColor) tg.setHeaderColor('#000000');
+    if (tg.setBackgroundColor) tg.setBackgroundColor('#000000');
+    if (tg.setBottomBarColor) tg.setBottomBarColor('#000000');
+    if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();
+  } catch (_) {}
+}
+
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const gl = document.getElementById('glow'), gg = gl.getContext('2d');
+const TEXT = 'Сабина*';
+const COL = ['#43081f','#6d0e36','#98154b','#c02063','#df4281','#ee7aaa','#f7bfd6','#ffffff','#ffc94d'];
+// раскрытие, изгиб, длина, ширина, чашечка, поворот
+const LAYERS = [[1.42,.55,1.08,.42,.24,270],[1.1,.3,.76,.44,.32,306],[.78,.05,.46,.5,.38,270]];
+const U = 46, V = 52, mix = (a, b, k) => a + (b - a)*k;
+let W, H, R, cx, cy, cw, lh, aw, ah, cols, rows, zb, cb, ib, atlas;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  W = innerWidth; H = innerHeight;
+  cv.width = W*dpr; cv.height = H*dpr;
+  gl.width = Math.ceil(W/4); gl.height = Math.ceil(H/4);
+  R = Math.min(W*.44, H*.34);
+  cx = W/2; cy = H*.45;
+  const fs = Math.max(5.5, Math.min(9, R/28));
+  const font = `bold ${fs*dpr}px ui-monospace, Menlo, Consolas, monospace`;
+  atlas = document.createElement('canvas');
+  const a = atlas.getContext('2d');
+  a.font = font;
+  aw = Math.round(a.measureText('м').width); ah = Math.ceil(fs*dpr);
+  atlas.width = aw*TEXT.length; atlas.height = ah*COL.length;
+  a.font = font; a.textBaseline = 'middle'; a.textAlign = 'center';
+  COL.forEach((color, row) => {
+    a.fillStyle = color;
+    [...TEXT].forEach((ch, i) => a.fillText(ch, i*aw + aw/2, row*ah + ah/2));
+  });
+  cw = aw/dpr; lh = ah/dpr;
+  cols = Math.ceil(W/cw); rows = Math.ceil(H/lh);
+  zb = new Float32Array(cols*rows); cb = new Uint8Array(cols*rows); ib = new Uint8Array(cols*rows);
+}
+addEventListener('resize', resize);
+if (tg && tg.onEvent) tg.onEvent('viewportChanged', resize);
+resize();
+
+let t0 = performance.now(), last = 0, yc, ys, pc, ps;
+cv.addEventListener('pointerdown', () => {
+  t0 = performance.now();
+  if (tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred) {
+    try { tg.HapticFeedback.impactOccurred('light'); } catch (_) {}
+  }
+});
+
+function plot(x, y, z, color, id) {
+  const X = x*yc + z*ys, z1 = z*yc - x*ys;
+  const Y = y*pc - z1*ps, Z = y*ps + z1*pc;
+  const col = Math.floor((cx + X*R)/cw), row = Math.floor((cy - Y*R)/lh);
+  if (col < 0 || col >= cols || row < 0 || row >= rows) return;
+  const n = row*cols + col;
+  if (Z > zb[n]) { zb[n] = Z; cb[n] = color + 1; ib[n] = id; }
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - last < 32) return;
+  last = now;
+  const t = now/1000;
+  let e = Math.min(1, Math.max(0, (now - t0)/5000));
+  e = e*e*(3 - 2*e);
+  const yaw = .32*Math.sin(t*.55), pitch = .2 + .14*Math.sin(t*.4);
+  yc = Math.cos(yaw); ys = Math.sin(yaw); pc = Math.cos(pitch); ps = Math.sin(pitch);
+  zb.fill(-1e9); cb.fill(0); ib.fill(0);
+
+  LAYERS.forEach(([open, bend, len, wid, cup, off], l) => {
+    const tilt = mix(.3, open, e) + .04*Math.sin(t*1.3 + l), curl = mix(-.8, bend, e);
+    let r = 0, z = l*.03;
+    for (let j = 0; j <= U; j++) {
+      const u = j/U, a = tilt + curl*u*u, ca = Math.cos(a), sa = Math.sin(a);
+      const w = len*wid*(u < .65 ? Math.pow(Math.sin(Math.PI/2*u/.65), .8) : Math.sqrt(Math.max(0, 1 - ((u-.65)/.37)**2)));
+      for (let i = 0; i < 5; i++) {
+        const phi = (off + i*72)*Math.PI/180, cp = Math.cos(phi), sp = Math.sin(phi);
+        for (let q = 0; q <= V; q++) {
+          const v = q/V*2 - 1, side = v*w, wave = .045*len*u*u;
+          const lift = cup*v*v*w + wave*Math.sin(v*7 + i*2), pr = r - ca*lift;
+          const slope = 2*cup*v + wave*7*Math.cos(v*7 + i*2)/(w + .08);
+          const ax = -ca*cp + slope*sp, ay = -ca*sp - slope*cp, az = sa;
+          let nx = ax*yc + az*ys;
+          const n1 = az*yc - ax*ys;
+          let ny = ay*pc - n1*ps, nz = ay*ps + n1*pc;
+          const len3 = Math.hypot(nx, ny, nz) * (nz < 0 ? -1 : 1);
+          nx /= len3; ny /= len3; nz /= len3;
+          const diff = Math.max(0, -.55*nx + .5*ny + .67*nz);
+          const spec = Math.pow(Math.max(0, -.3*nx + .274*ny + .914*nz), 24);
+          let val = (.08 + .55*diff + .42*spec) * (.3 + .72*u) + .04*Math.sin(v*14)*u;
+          if (Math.abs(v) > .9 || u > .95) val += .1;
+          else if (Math.abs(v) < .05) val -= .1;
+          plot(pr*cp - side*sp, pr*sp + side*cp, z + sa*lift + .045*((i*2)%5)*u, Math.max(0, Math.min(7, Math.floor(val*8))), l*5 + i + 1);
+        }
+      }
+      r += sa*len/U; z += ca*len/U;
+    }
+  });
+  if (e > .4) for (let i = 0; i < 90; i++) {
+    const a = i*2.4, r = .11*Math.sqrt(i/90);
+    if (i % 3) plot(r*Math.cos(a), r*Math.sin(a), .34 - r, 8, 99);
+  }
+
+  g.clearRect(0, 0, cv.width, cv.height);
+  for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+    const n = row*cols + col, c = cb[n];
+    if (!c) continue;
+    const k = ib[n], d = zb[n] + .025;
+    // тёмная щель там, где сверху лежит другой лепесток
+    if ([-2, -1, 1, 2, -cols, cols].some(o => ib[n+o] !== k && zb[n+o] > d)) continue;
+    g.drawImage(atlas, (col % TEXT.length)*aw, (c-1)*ah, aw, ah, col*aw, row*ah, aw, ah);
+  }
+  gg.clearRect(0, 0, gl.width, gl.height);
+  gg.drawImage(cv, 0, 0, gl.width, gl.height);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

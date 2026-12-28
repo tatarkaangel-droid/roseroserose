@@ -1,0 +1,366 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const PORT = Number(process.env.PORT || 3000);
+const BOT_TOKEN = (process.env.BOT_TOKEN || '').trim();
+const RAW_APP_URL = (process.env.WEB_APP_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
+const WEB_APP_URL = RAW_APP_URL ? RAW_APP_URL.replace(/\/+$/, '') : '';
+const MINI_APP_LINK = (process.env.MINI_APP_LINK || '').trim();
+const BOT_MODE = (process.env.BOT_MODE || 'auto').trim().toLowerCase();
+const KEEP_ALIVE = (process.env.KEEP_ALIVE || 'true').trim().toLowerCase() !== 'false';
+const KEEP_ALIVE_INTERVAL_MS = Math.max(60_000, Number(process.env.KEEP_ALIVE_INTERVAL_MS || 10 * 60 * 1000));
+const WEBHOOK_PATH = '/webhook';
+const MAX_BODY_BYTES = 1024 * 1024;
+
+const WEBHOOK_SECRET = BOT_TOKEN
+  ? (process.env.WEBHOOK_SECRET || crypto.createHmac('sha256', BOT_TOKEN).update('sabina-rose-webhook').digest('hex').slice(0, 48))
+  : '';
+
+const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
+const indexHtml = fs.readFileSync(INDEX_PATH);
+
+let botUsername = '';
+let pollingActive = false;
+let pollingTimer = null;
+let keepAliveTimer = null;
+let updateOffset = 0;
+
+function isHttpsUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function resolveMode() {
+  if (BOT_MODE === 'webhook' || BOT_MODE === 'polling') return BOT_MODE;
+  return isHttpsUrl(WEB_APP_URL) ? 'webhook' : 'polling';
+}
+
+async function tgCall(method, payload = {}, timeoutMs = 15_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      throw new Error(`Telegram API ${method} failed: ${data.error_code} ${data.description}`);
+    }
+    return data.result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildInlineLaunchUrl() {
+  if (MINI_APP_LINK) return MINI_APP_LINK;
+  if (botUsername) return `https://t.me/${botUsername}?start=rose`;
+  return WEB_APP_URL;
+}
+
+async function handleMessage(message) {
+  const chatId = message?.chat?.id;
+  if (!chatId) return;
+
+  const isPrivate = message.chat.type === 'private';
+
+  if (isPrivate && isHttpsUrl(WEB_APP_URL)) {
+    await tgCall('sendMessage', {
+      chat_id: chatId,
+      text: '🌹 Роза для Сабины готова!\n\nНажми на кнопку ниже, чтобы открыть цветок.\nКоснись розы на экране, чтобы она распустилась снова ✨',
+      reply_markup: {
+        inline_keyboard: [[{ text: '🌹 Открыть розу', web_app: { url: WEB_APP_URL } }]],
+      },
+    });
+    return;
+  }
+
+  // In groups/non-private chats Telegram forbids web_app buttons, so use a regular deep link.
+  const launchUrl = buildInlineLaunchUrl();
+  if (launchUrl) {
+    await tgCall('sendMessage', {
+      chat_id: chatId,
+      text: '🌹 Нажми на кнопку ниже, чтобы открыть розу:',
+      reply_markup: {
+        inline_keyboard: [[{ text: '🌹 Открыть розу', url: launchUrl }]],
+      },
+    });
+    return;
+  }
+
+  await tgCall('sendMessage', {
+    chat_id: chatId,
+    text: '⚠️ Переменная WEB_APP_URL (https://...) ещё не задана на сервере.',
+  });
+}
+
+async function handleInlineQuery(inlineQuery) {
+  const id = inlineQuery?.id;
+  if (!id) return;
+
+  const launchUrl = buildInlineLaunchUrl();
+  if (!launchUrl) {
+    await tgCall('answerInlineQuery', { inline_query_id: id, results: [], cache_time: 10 });
+    return;
+  }
+
+  await tgCall('answerInlineQuery', {
+    inline_query_id: id,
+    cache_time: 60,
+    results: [
+      {
+        type: 'article',
+        id: 'sabina-rose',
+        title: '🌹 Роза для Сабины',
+        description: 'Отправить кнопку, открывающую цветок',
+        input_message_content: {
+          message_text: '🌹 Для тебя расцвела роза.\nНажми на кнопку ниже, чтобы открыть ✨',
+        },
+        reply_markup: {
+          inline_keyboard: [[{ text: '🌹 Открыть розу', url: launchUrl }]],
+        },
+      },
+    ],
+  });
+}
+
+async function handleUpdate(update) {
+  try {
+    if (update.message) {
+      await handleMessage(update.message);
+    } else if (update.inline_query) {
+      await handleInlineQuery(update.inline_query);
+    }
+  } catch (err) {
+    console.error('[bot] update error:', err.message);
+  }
+}
+
+async function configureBotProfile() {
+  const me = await tgCall('getMe');
+  botUsername = me.username || '';
+  console.log(`[bot] authorized as @${botUsername}`);
+
+  try {
+    await tgCall('setMyCommands', {
+      commands: [{ command: 'start', description: 'Открыть розу для Сабины' }],
+    });
+  } catch (err) {
+    console.warn('[bot] setMyCommands warning:', err.message);
+  }
+
+  if (isHttpsUrl(WEB_APP_URL)) {
+    try {
+      await tgCall('setChatMenuButton', {
+        menu_button: {
+          type: 'web_app',
+          text: '🌹 Роза',
+          web_app: { url: WEB_APP_URL },
+        },
+      });
+    } catch (err) {
+      console.warn('[bot] setChatMenuButton warning:', err.message);
+    }
+  }
+}
+
+async function startPolling() {
+  try {
+    await tgCall('deleteWebhook', { drop_pending_updates: false });
+  } catch (err) {
+    console.warn('[bot] deleteWebhook warning:', err.message);
+  }
+
+  pollingActive = true;
+  console.log('[bot] running in polling mode');
+
+  const loop = async () => {
+    if (!pollingActive) return;
+    try {
+      const updates = await tgCall(
+        'getUpdates',
+        {
+          offset: updateOffset,
+          timeout: 25,
+          allowed_updates: ['message', 'inline_query'],
+        },
+        35_000,
+      );
+      for (const update of updates) {
+        updateOffset = update.update_id + 1;
+        await handleUpdate(update);
+      }
+      if (pollingActive) pollingTimer = setTimeout(loop, 200);
+    } catch (err) {
+      console.error('[bot] polling error:', err.message);
+      if (pollingActive) pollingTimer = setTimeout(loop, 3000);
+    }
+  };
+
+  loop();
+}
+
+async function startWebhook() {
+  const webhookUrl = `${WEB_APP_URL}${WEBHOOK_PATH}`;
+  await tgCall('setWebhook', {
+    url: webhookUrl,
+    secret_token: WEBHOOK_SECRET,
+    allowed_updates: ['message', 'inline_query'],
+    drop_pending_updates: false,
+  });
+  console.log(`[bot] running in webhook mode (${webhookUrl})`);
+}
+
+function startKeepAlive() {
+  if (!KEEP_ALIVE || !isHttpsUrl(WEB_APP_URL)) return;
+  const pingUrl = `${WEB_APP_URL}/health`;
+  console.log(`[keep-alive] pinging ${pingUrl} every ${Math.round(KEEP_ALIVE_INTERVAL_MS / 60000)} min`);
+  keepAliveTimer = setInterval(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch(pingUrl, { signal: controller.signal });
+      console.log(`[keep-alive] ${res.status} ${new Date().toISOString()}`);
+    } catch (err) {
+      console.warn('[keep-alive] ping failed:', err.message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }, KEEP_ALIVE_INTERVAL_MS);
+  if (keepAliveTimer.unref) keepAliveTimer.unref();
+}
+
+function verifySecretToken(headerValue) {
+  if (!WEBHOOK_SECRET || typeof headerValue !== 'string') return false;
+  const expected = Buffer.from(WEBHOOK_SECRET);
+  const received = Buffer.from(headerValue);
+  if (expected.length !== received.length) return false;
+  return crypto.timingSafeEqual(expected, received);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(new Error('Payload too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const pathname = reqUrl.pathname;
+
+  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/health' || pathname === '/ping')) {
+    const payload = JSON.stringify({
+      status: 'ok',
+      uptime: Math.floor(process.uptime()),
+      bot: botUsername || null,
+      timestamp: new Date().toISOString(),
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(req.method === 'HEAD' ? undefined : payload);
+    return;
+  }
+
+  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/' || pathname === '/index.html' || pathname === '/rose')) {
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache',
+    });
+    res.end(req.method === 'HEAD' ? undefined : indexHtml);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === WEBHOOK_PATH) {
+    if (!BOT_TOKEN) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bot not configured');
+      return;
+    }
+    if (!verifySecretToken(req.headers['x-telegram-bot-api-secret-token'])) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+    try {
+      const update = await readJsonBody(req);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+      handleUpdate(update);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+    }
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Not Found');
+});
+
+async function initBot() {
+  if (!BOT_TOKEN) {
+    console.warn('[bot] BOT_TOKEN is not set. Serving Mini App HTML only.');
+    return;
+  }
+  await configureBotProfile();
+  const mode = resolveMode();
+  if (mode === 'webhook' && isHttpsUrl(WEB_APP_URL)) {
+    await startWebhook();
+  } else {
+    if (mode === 'webhook') {
+      console.warn('[bot] WEB_APP_URL is missing or not HTTPS; falling back to polling mode.');
+    }
+    await startPolling();
+  }
+}
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[server] listening on port ${PORT}`);
+  if (WEB_APP_URL) console.log(`[server] WEB_APP_URL=${WEB_APP_URL}`);
+  startKeepAlive();
+  initBot().catch((err) => {
+    console.error('[bot] initialization error:', err.message);
+  });
+});
+
+function shutdown() {
+  pollingActive = false;
+  if (pollingTimer) clearTimeout(pollingTimer);
+  if (keepAliveTimer) clearInterval(keepAliveTimer);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
