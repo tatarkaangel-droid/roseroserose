@@ -144,12 +144,108 @@ async function handleInlineQuery(inlineQuery) {
   });
 }
 
+const ALLOWED_UPDATES = ['message', 'inline_query', 'business_connection', 'business_message'];
+const BUSINESS_TRIGGER_RE = /^\.(?:роза|rose|r)(?:\s+([\s\S]+))?$/i;
+const DEFAULT_MESSAGE_TEXT = '🌹 Для тебя расцвела роза.\nНажми на кнопку ниже, чтобы открыть ✨';
+const businessConnections = new Map();
+
+function normalizeBusinessConnection(conn) {
+  return {
+    id: conn.id,
+    userId: conn.user?.id || null,
+    isEnabled: Boolean(conn.is_enabled),
+    canReply: Boolean(conn.rights?.can_reply ?? conn.can_reply),
+    canDeleteOutgoing: Boolean(conn.rights?.can_delete_outgoing_messages || conn.rights?.can_delete_all_messages),
+  };
+}
+
+function handleBusinessConnection(conn) {
+  if (!conn?.id) return;
+  const info = normalizeBusinessConnection(conn);
+  businessConnections.set(conn.id, info);
+  console.log(`[business] connection ${conn.id} enabled=${info.isEnabled} canReply=${info.canReply}`);
+}
+
+async function getBusinessConnectionInfo(id) {
+  if (!id) return null;
+  if (businessConnections.has(id)) return businessConnections.get(id);
+  try {
+    const conn = await tgCall('getBusinessConnection', { business_connection_id: id });
+    const info = normalizeBusinessConnection(conn);
+    businessConnections.set(id, info);
+    return info;
+  } catch (err) {
+    console.warn('[business] getBusinessConnection failed:', err.message);
+    return null;
+  }
+}
+
+async function handleBusinessMessage(message) {
+  const connectionId = message?.business_connection_id;
+  const chatId = message?.chat?.id;
+  const text = (message?.text || '').trim();
+  if (!connectionId || !chatId || !text) return;
+
+  const match = text.match(BUSINESS_TRIGGER_RE);
+  if (!match) return;
+
+  const conn = await getBusinessConnectionInfo(connectionId);
+  if (!conn || !conn.isEnabled || !conn.canReply) return;
+
+  // Only react to messages sent by the Business account owner themselves.
+  if (!conn.userId || message.from?.id !== conn.userId) return;
+
+  const launchUrl = buildInlineLaunchUrl();
+  if (!launchUrl) return;
+
+  const customText = (match[1] || '').trim().slice(0, 4000);
+  const messageText = customText || DEFAULT_MESSAGE_TEXT;
+  const replyMarkup = {
+    inline_keyboard: [[{ text: 'Открыть', url: launchUrl }]],
+  };
+
+  try {
+    await tgCall('editMessageText', {
+      business_connection_id: connectionId,
+      chat_id: chatId,
+      message_id: message.message_id,
+      text: messageText,
+      reply_markup: replyMarkup,
+    });
+    return;
+  } catch (editErr) {
+    console.warn('[business] editMessageText fallback:', editErr.message);
+  }
+
+  await tgCall('sendMessage', {
+    business_connection_id: connectionId,
+    chat_id: chatId,
+    text: messageText,
+    reply_markup: replyMarkup,
+  });
+
+  if (conn.canDeleteOutgoing) {
+    try {
+      await tgCall('deleteBusinessMessages', {
+        business_connection_id: connectionId,
+        message_ids: [message.message_id],
+      });
+    } catch (delErr) {
+      console.warn('[business] deleteBusinessMessages warning:', delErr.message);
+    }
+  }
+}
+
 async function handleUpdate(update) {
   try {
     if (update.message) {
       await handleMessage(update.message);
     } else if (update.inline_query) {
       await handleInlineQuery(update.inline_query);
+    } else if (update.business_connection) {
+      handleBusinessConnection(update.business_connection);
+    } else if (update.business_message) {
+      await handleBusinessMessage(update.business_message);
     }
   } catch (err) {
     console.error('[bot] update error:', err.message);
@@ -202,7 +298,7 @@ async function startPolling() {
         {
           offset: updateOffset,
           timeout: 25,
-          allowed_updates: ['message', 'inline_query'],
+          allowed_updates: ALLOWED_UPDATES,
         },
         35_000,
       );
@@ -225,7 +321,7 @@ async function startWebhook() {
   await tgCall('setWebhook', {
     url: webhookUrl,
     secret_token: WEBHOOK_SECRET,
-    allowed_updates: ['message', 'inline_query'],
+    allowed_updates: ALLOWED_UPDATES,
     drop_pending_updates: false,
   });
   console.log(`[bot] running in webhook mode (${webhookUrl})`);
