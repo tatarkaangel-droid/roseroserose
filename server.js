@@ -63,8 +63,11 @@ async function tgCall(method, payload = {}, timeoutMs = 15_000) {
   }
 }
 
+const APP_SHORT_NAME = (process.env.APP_SHORT_NAME || 'rose').trim();
+
 function buildInlineLaunchUrl() {
   if (MINI_APP_LINK) return MINI_APP_LINK;
+  if (botUsername && APP_SHORT_NAME) return `https://t.me/${botUsername}/${APP_SHORT_NAME}`;
   if (botUsername) return `https://t.me/${botUsername}?start=rose`;
   return WEB_APP_URL;
 }
@@ -80,7 +83,7 @@ async function handleMessage(message) {
       chat_id: chatId,
       text: '🌹 Роза для Сабины готова!\n\nНажми на кнопку ниже, чтобы открыть цветок.\nКоснись розы на экране, чтобы она распустилась снова ✨',
       reply_markup: {
-        inline_keyboard: [[{ text: '🌹 Открыть розу', web_app: { url: WEB_APP_URL } }]],
+        inline_keyboard: [[{ text: 'Открыть', web_app: { url: WEB_APP_URL } }]],
       },
     });
     return;
@@ -93,7 +96,7 @@ async function handleMessage(message) {
       chat_id: chatId,
       text: '🌹 Нажми на кнопку ниже, чтобы открыть розу:',
       reply_markup: {
-        inline_keyboard: [[{ text: '🌹 Открыть розу', url: launchUrl }]],
+        inline_keyboard: [[{ text: 'Открыть', url: launchUrl }]],
       },
     });
     return;
@@ -115,20 +118,26 @@ async function handleInlineQuery(inlineQuery) {
     return;
   }
 
+  const customText = (inlineQuery.query || '').trim().slice(0, 4000);
+  const messageText = customText || '🌹 Для тебя расцвела роза.\nНажми на кнопку ниже, чтобы открыть ✨';
+  const resultId = crypto.createHash('sha1').update(messageText).digest('hex').slice(0, 16);
+
   await tgCall('answerInlineQuery', {
     inline_query_id: id,
-    cache_time: 60,
+    cache_time: 1,
     results: [
       {
         type: 'article',
-        id: 'sabina-rose',
-        title: '🌹 Роза для Сабины',
-        description: 'Отправить кнопку, открывающую цветок',
+        id: `rose-${resultId}`,
+        title: customText ? customText.slice(0, 64) : '🌹 Роза для Сабины',
+        description: customText
+          ? 'Отправить твой текст с кнопкой «Открыть»'
+          : 'Можно написать любой свой текст после @' + (botUsername || 'бота'),
         input_message_content: {
-          message_text: '🌹 Для тебя расцвела роза.\nНажми на кнопку ниже, чтобы открыть ✨',
+          message_text: messageText,
         },
         reply_markup: {
-          inline_keyboard: [[{ text: '🌹 Открыть розу', url: launchUrl }]],
+          inline_keyboard: [[{ text: 'Открыть', url: launchUrl }]],
         },
       },
     ],
